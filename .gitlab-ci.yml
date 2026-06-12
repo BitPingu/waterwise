@@ -1,0 +1,137 @@
+stages:
+  - lint
+  - test
+  - build
+  - sonar_analysis
+
+.template-job:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+  allow_failure: false
+
+.java-job:
+  extends: .template-job
+  image: gradle:7.5-jdk17
+
+.typescript-job:
+  extends: .template-job
+  image: node:16
+
+.python-job:
+  extends: .template-job
+  image: python:3.9-slim
+
+# LINTING STAGE
+
+lint-java:
+  stage: lint
+  extends: .java-job
+  script: 
+    - cd backend
+    - gradle checkstyleMain
+
+lint-typescript:
+  stage: lint
+  image: node:16
+  extends: .typescript-job
+  script:
+    - cd frontend
+    - npm install --legacy-peer-deps
+    - npm run lint
+
+# TESTING STAGE
+test-java:
+  stage: test
+  extends: .java-job
+  coverage: '/Total.*?([\d\.]+)%/'
+  script:
+    - |
+      cd backend
+      # Run Gradle tests
+      gradle test
+      # Calculate code coverage
+      awk -F"," '{ instructions += $4 + $5; covered += $5 } END { print covered, "/", instructions, " instructions covered"; printf "Total coverage: %.2f%%\n", 100*covered/instructions}' build/reports/jacoco/test/jacocoTestReport.csv
+  artifacts:
+    paths:
+      - backend/build/reports/jacoco/test/jacocoTestReport.csv
+
+test-typescript:
+  stage: test
+  coverage: '/All files[^\|]*\|[^\|]*\s+([\d\.]+)/'
+  extends: .typescript-job
+  script:
+    - cd frontend
+    - npm install --legacy-peer-deps
+    - npm run test
+  needs:
+    - lint-typescript
+
+test-python:
+  stage: test
+  coverage: '/TOTAL.*?([\d\.]+)%/'
+  extends: .python-job
+  script:
+    - cd python
+    - pip install -r requirements.txt
+    - coverage run -m pytest
+    - coverage report
+
+# BUILDING STAGE
+
+build-java:
+  stage: build
+  extends: .java-job
+  script:
+    - cd backend
+    - gradle build
+  needs:
+    - lint-java
+
+# SONAR ANALYSIS STAGE 
+
+variables:
+    SONAR_HOST_URL: "https://sonarqube.socs.uoguelph.ca"
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"  # Defines the location of the analysis task cache
+    GIT_DEPTH: "0"  # Tells git to fetch all the branches of the project, required by the analysis task
+    SONAR_BACKEND_TOKEN: "sqp_8c977049c2ecc36c8f85c0c2b1cc8cd8fde123a4"
+    SONAR_FRONTEND_TOKEN: "sqp_61496bb128c041a171dae8489aeafbec4b10fc64"
+    SONAR_FETCHER_TOKEN: "sqp_479e31300ada790c7c8a136c76a00b4daf23129c"
+
+sonar_analysis_backend:
+  image: gradle:8.2.0-jdk17-jammy
+  stage: sonar_analysis
+  script:
+    - cd backend
+    - gradle build -x checkstyleMain -x checkstyleTest sonar -Dsonar.login=$SONAR_BACKEND_TOKEN  #must build because sonar needs  binaries for parts of the analysis
+  allow_failure: true
+
+sonar_analysis_frontend:
+  image: sonarsource/sonar-scanner-cli:latest
+  stage: sonar_analysis
+  script:
+    - cd frontend
+    - npm install --legacy-peer-deps  # Install project dependencies
+    - npm run build  # Compile TypeScript to JavaScript
+    - sonar-scanner 
+        -Dsonar.projectKey=vattenpie_frontend
+        -Dsonar.sources=. 
+        -Dsonar.host.url=$SONAR_HOST_URL 
+        -Dsonar.login=$SONAR_FRONTEND_TOKEN
+        -Dsonar.qualitygate.wait=true
+  allow_failure: true
+
+sonar_analysis_python:
+  image: sonarsource/sonar-scanner-cli:latest
+  stage: sonar_analysis
+  script:
+    - cd python
+    - sonar-scanner 
+        -Dsonar.projectKey=vattenpie_fetcher
+        -Dsonar.sources=. 
+        -Dsonar.host.url=$SONAR_HOST_URL 
+        -Dsonar.token=$SONAR_FETCHER_TOKEN
+        -Dsonar.qualitygate.wait=true        
+        -Dsonar.python.version=3.9
+  allow_failure: true
+  

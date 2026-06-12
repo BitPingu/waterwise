@@ -1,0 +1,1 @@
+0 0 * * * /usr/local/bin/python3 /usr/app/fetcher.py >> /var/log/cron.log
